@@ -3,6 +3,7 @@
 # so that spans from all modules are captured from the start.
 # ============================================================
 import os
+from typing import Optional
 
 import logfire
 from dotenv import load_dotenv
@@ -11,7 +12,8 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Response
 from pydantic import BaseModel
 
-from app.agents.graph import rag_agent
+from app.agent_graph.graph import rag_agent
+
 
 load_dotenv()
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
@@ -21,7 +23,8 @@ app = FastAPI(title="Enterprise Agentic RAG API")
 
 
 class QueryRequest(BaseModel):
-    q: str
+    q: str 
+    thread_id: Optional[str] = "default_user"
 
 
 @app.get("/")
@@ -47,21 +50,25 @@ def query(request: QueryRequest):
     Executes the LangGraph RAG flow via a POST request.
     No conversation memory yet — every call starts from a blank slate.
     """
-    q = request.q
+    input_query = request.q
+    thread_id = request.thread_id
 
     initial_state = {
-        "messages": [{"role": "user", "content": q}],
-        "current_query": q,
+        "messages": [{"role": "user", "content": input_query}],
+        "current_query": input_query,
         "documents": [],
         "plan": ["Start"],
         "status": "Initializing Graph...",
     }
 
+    # configure the checkpointer to use the provided thread_id for memory persistence
+    config = {"configurable": {"thread_id": thread_id}}
+
     try:
-        final_output = rag_agent.invoke(initial_state)
+        final_output = rag_agent.invoke(initial_state, config=config)
 
         return {
-            "question": q,
+            "question": input_query,
             "answer": final_output.get("final_answer"),
             "thought_process": final_output.get("plan"),
             "status": final_output.get("status"),
@@ -70,7 +77,7 @@ def query(request: QueryRequest):
     except Exception as e:
         logfire.error(f"❌ Backend Execution Failed: {e}")
         return {
-            "question": q,
+            "question": input_query,
             "answer": "I apologize, but I encountered an internal error while processing your request. Please try again later.",
             "thought_process": ["Error encountered during execution."],
             "status": "error",

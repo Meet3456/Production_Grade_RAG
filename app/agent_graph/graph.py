@@ -13,7 +13,7 @@ workflow = StateGraph(AgentState)
 # 2. Define the Nodes
 workflow.add_node("planner", planner_node)
 workflow.add_node("retriever", retrieve_node)
-workflow.add_node("responder", generate_node)
+workflow.add_node("generator", generate_node)
 
 
 # 3. Define the Edges & Routing Logic
@@ -22,26 +22,28 @@ def route_planner(state: AgentState):
     Routes the workflow based on the planner's decision.
     """
     if state["current_query"] == "CONVERSATIONAL":
-        return "responder"
+        return "generator"
     return "retriever"
 
-
+# The planner node is the entry point of the workflow, determining whether to route to the retriever or directly to the generator based on the user's query.
 workflow.set_entry_point("planner")
 
-
-# Conditional Edge: Planner -> Router -> (Retriever OR Responder)
+# Conditional Edge: Planner -> Router -> (Retriever OR generator)
 workflow.add_conditional_edges(
     "planner", 
+    # It decides the next node based on the planner's output. If the planner determines that the query is conversational, it routes to the generator; otherwise, it routes to the retriever for technical context retrieval.
     route_planner, 
     {
         "retriever": "retriever", 
-        "responder": "responder"
+        "generator": "generator"
     }
 )
 
+# from retriever it goes to generator node for generating the final response based on the retrieved documents 
+workflow.add_edge("retriever", "generator")
 
-workflow.add_edge("retriever", "responder")
-workflow.add_edge("responder", END)
+# End of the workflow
+workflow.add_edge("generator", END)
 
 
 # --- MEMORY UPGRADE ---
