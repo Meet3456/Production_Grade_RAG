@@ -25,6 +25,7 @@ def _probe_gemini():
         )
         model.embed_query("probe")
         logfire.info("Gemini embeddings ready (gemini-embedding-2-preview, 3072-dim).")
+        
         return model
     except Exception as e:
         logfire.warning(
