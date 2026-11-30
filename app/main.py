@@ -3,6 +3,7 @@
 # so that spans from all modules are captured from the start.
 # ============================================================
 import os
+from contextlib import asynccontextmanager
 from typing import Optional
 
 import logfire
@@ -13,13 +14,20 @@ from fastapi import FastAPI, Response
 from pydantic import BaseModel
 
 from app.agent_graph.graph import rag_agent
-
+from app.guardrails.rails import guard, initialize_rails
 
 load_dotenv()
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    initialize_rails()
+    yield
+
+
 # Initialize FastAPI
-app = FastAPI(title="Enterprise Agentic RAG API")
+app = FastAPI(title="Enterprise Agentic RAG API",lifespan=lifespan)
 
 
 class QueryRequest(BaseModel):
@@ -44,8 +52,31 @@ def get_graph_image():
         return {"error": f"Could not generate graph image: {e}"}
 
 
+# Helper function to get last n messages from history
+async def _get_recent_history(config: dict, limit: int = 4) -> list[dict[str, str]]:
+    """Fetch last N turns from LangGraph memory so guard() understands follow-ups."""
+    try:
+        state = await rag_agent.aget_state(config)
+        raw_messages = (
+            state.values.get("messages", []) if state and state.values else []
+        )
+    except Exception:
+        return []
+
+    history = []
+    for msg in raw_messages[-limit:]:
+
+        if isinstance(msg, dict) and "role" in msg and "content" in msg:
+            history.append({"role": msg["role"], "content": str(msg["content"])})
+        elif hasattr(msg, "type") and hasattr(msg, "content"):
+            role = "user" if msg.type == "human" else "assistant"
+            history.append({"role": role, "content": str(msg.content)})
+
+    return history
+
+
 @app.post("/query")
-def query(request: QueryRequest):
+async def query(request: QueryRequest):
     """
     Executes the LangGraph RAG flow via a POST request.
     No conversation memory yet — every call starts from a blank slate.
@@ -65,7 +96,23 @@ def query(request: QueryRequest):
     config = {"configurable": {"thread_id": thread_id}}
 
     try:
-        final_output = rag_agent.invoke(initial_state, config=config)
+
+        # Gate 1: Deterministic checks + NeMo input rails (async)
+        recent_history = await _get_recent_history(config)
+        rail_fired, rail_response = await guard(message=input_query, history=recent_history)
+
+        if rail_fired:
+            logfire.info("Request handled by guardrails", thread_id=thread_id)
+            return {
+                "question": input_query,
+                "answer": rail_response,
+                "thought_process": ["Intent: Guardrails Handled", "Retrieval: Skipped"],
+                "status": "Handled by guardrails.",
+                "sources": [],
+            }
+
+        # Gate 2: LangGraph Graph RAG pipeline (async)
+        final_output = await rag_agent.ainvoke(initial_state, config=config)
 
         return {
             "question": input_query,
