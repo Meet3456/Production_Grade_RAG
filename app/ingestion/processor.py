@@ -14,7 +14,19 @@ from app.ingestion.loaders.pdf import parse_pdf
 from app.ingestion.loaders.text import parse_text
 from app.services.retrieval.embeddings import embed_texts, get_embedding_dim
 
-logfire.configure(service_name="enterprise-ingestion-service")
+_logfire_base_url = settings.LOGFIRE_BASE_URL
+if not _logfire_base_url and settings.LOGFIRE_TOKEN:
+    if settings.LOGFIRE_TOKEN.startswith("pylf_v2_eu_"):
+        _logfire_base_url = "https://logfire-eu.pydantic.dev"
+
+if settings.LOGFIRE_TOKEN:
+    logfire.configure(
+        token=settings.LOGFIRE_TOKEN,
+        service_name="enterprise-ingestion-service",
+        advanced=logfire.AdvancedOptions(base_url=_logfire_base_url)
+        if _logfire_base_url
+        else None,
+    )
 
 # Local folder where parsed + chunked JSON metadata is saved (replaces GCS processed bucket)
 PROCESSED_DATA_DIR = "processed_data"
