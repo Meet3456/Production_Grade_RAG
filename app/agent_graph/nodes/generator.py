@@ -68,7 +68,12 @@ def generate_node(state: AgentState):
 
     with logfire.span("✍️ LLM Synthesis"):
         try:
-            content = llm.invoke(prompt).content
+            content = llm.invoke(prompt)
+            print(f"LLM Response: {content}")
+
+            content = content.choices[0].message.content
+            print(f"LLM Response Content: {content}")
+
             logfire.info("✅ Response synthesised via LLM.")
 
             return {

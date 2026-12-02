@@ -1,33 +1,195 @@
-# ============================================================
-# CRITICAL: logfire MUST be configured before ALL other imports
-# so that spans from all modules are captured from the start.
-# ============================================================
-import os
-from contextlib import asynccontextmanager
+import time
+import uuid
 from typing import Optional
 
 import logfire
 from dotenv import load_dotenv
-
-# Now safe to import app modules - logfire is already active
-from fastapi import FastAPI, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from limits.storage import RedisStorage
+from prometheus_client import Counter, Histogram
+from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.extension import _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
 
-from app.agent_graph.graph import rag_agent
+from app.agent_graph.graph import build_graph
+from app.config import settings
 from app.guardrails.rails import guard, initialize_rails
+from app.health import router as health_router
+from app.logging import set_request_id
+from app.services.health.connection_checker import (
+    check_all_connections,
+    log_connection_summary,
+)
 
 load_dotenv()
-logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
+
+_logfire_base_url = settings.LOGFIRE_BASE_URL
+if not _logfire_base_url and settings.LOGFIRE_TOKEN:
+    if settings.LOGFIRE_TOKEN.startswith("pylf_v2_eu_"):
+        _logfire_base_url = "https://logfire-eu.pydantic.dev"
+
+logfire.configure(
+    token=settings.LOGFIRE_TOKEN,
+    advanced=logfire.AdvancedOptions(base_url=_logfire_base_url)
+    if _logfire_base_url
+    else None,
+)
+
+RAG_REQUESTS_TOTAL = Counter(
+    "rag_requests_total",
+    "Total number of /query requests",
+    ["status"],
+)
+
+RAG_REQUEST_DURATION = Histogram(
+    "rag_request_duration_seconds",
+    "Latency of /query requests in seconds",
+)
+
+GUARDRAILS_BLOCKS_TOTAL = Counter(
+    "guardrails_blocks_total",
+    "Number of requests blocked or allowed by guardrails",
+    ["blocked"],
+)
+
+_security = HTTPBearer(auto_error=False)
+
+def _init_rate_limiter():
+    """Initialize rate limiting. Use Redis in production; fall back to in-memory storage locally."""
+    try:
+        storage = RedisStorage(settings.redis_url)
+
+        # `storage.check()` returns False silently on some failures; ping the underlying Redis client so we only use Redis when it is really reachable.
+        if not storage.check() or not storage.storage.ping():
+            raise ConnectionError("Redis ping failed; falling back to in-memory rate limiting.")
+
+        app.state.limiter = Limiter(key_func=get_remote_address, storage_uri=settings.redis_url)
+        app.state.rate_limiter_storage = storage
+
+        logfire.info("✅ Rate limiting initialized with Redis storage.")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    initialize_rails()
-    yield
+    except Exception as e:
+        app.state.limiter = Limiter(key_func=get_remote_address)
+        app.state.rate_limiter_storage = "memory"
+        logfire.warning(f"⚠️ Redis unavailable ({e}); using in-memory rate limiting.")
+
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    return True
+
+def verify_api_key(credentials: HTTPAuthorizationCredentials = Depends(_security)):
+    """
+    Require a valid bearer token when RAG_API_KEY is configured.
+    In development, omit RAG_API_KEY to disable authentication.
+    """
+    if not settings.API_KEY:
+        # Development mode: no API key required.
+        return None
+
+    if not credentials or credentials.credentials != settings.API_KEY:
+        logfire.warning("🔒 Unauthorized /query request: invalid or missing API key.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return credentials.credentials
+
+def _get_limiter_rule(times: int, seconds: int) -> str:
+    """Convert times/seconds into a slowapi limit string, e.g. '20/minute'."""
+    if seconds % 60 == 0:
+        return f"{times}/{seconds // 60}minute"
+    if seconds % 3600 == 0:
+        return f"{times}/{seconds // 3600}hour"
+    return f"{times}/{seconds}second"
+
+
+class _AppLimiter:
+    """
+    Thin wrapper around the Limiter instance that is initialized at startup.
+    Allows routes to be decorated at import time while the real limiter
+    (Redis-backed or in-memory) is configured in startup_event.
+    """
+
+    def limit(self, rule_or_callable):
+        def decorator(func):
+            import functools
+
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                limiter = getattr(app.state, "limiter", None)
+                if limiter is None:
+                    return func(*args, **kwargs)
+
+                rule = (
+                    rule_or_callable()
+                    if callable(rule_or_callable)
+                    else rule_or_callable
+                )
+                # Build the slowapi wrapper at request time so the limiter
+                # instance and storage backend are always current.
+                return limiter.limit(rule)(func)(*args, **kwargs)
+
+            return wrapper
+
+        return decorator
+
+app_limiter = _AppLimiter()
+
+def rate_limit(times: int = None, seconds: int = None):
+    """
+    Decorator factory that applies slowapi rate limiting using the limiter
+    initialized at startup. Falls back to a no-op if the limiter is missing.
+    The rule is resolved at request time so settings can be overridden in tests.
+    """
+
+    def _resolve_rule() -> str:
+        t = times or settings.RATE_LIMIT_PER_MINUTE
+        s = seconds or 60
+        return _get_limiter_rule(t, s)
+
+    return app_limiter.limit(_resolve_rule)
 
 
 # Initialize FastAPI
-app = FastAPI(title="Enterprise Agentic RAG API",lifespan=lifespan)
+app = FastAPI(title="Enterprise Agentic RAG API")
+app.include_router(health_router)
+
+# Expose Prometheus metrics at /metrics with default request instrumentation.
+Instrumentator().instrument(app).expose(
+    app, endpoint="/metrics", include_in_schema=False
+)
+
+
+@app.on_event("startup")
+def startup_event():
+    initialize_rails()
+
+    # Build the agent graph with the production checkpointer (Postgres by default).
+    app.state.rag_agent = build_graph()
+
+    app.state.rate_limiter_enabled = _init_rate_limiter()
+
+    # Verify all external dependencies are reachable.
+    connection_results = check_all_connections()
+    
+    all_healthy = log_connection_summary(connection_results)
+    
+    if settings.STRICT_STARTUP and not all_healthy:
+        failed = [name for name, r in connection_results.items() if not r.healthy]
+        raise RuntimeError(
+            f"STRICT_STARTUP enabled; failing services: {', '.join(failed)}"
+        )
+
+    if not settings.API_KEY:
+        logfire.warning(
+            "🔓 RAG_API_KEY is not set — /query is open to anyone. Set it in production."
+        )
 
 
 class QueryRequest(BaseModel):
@@ -46,17 +208,16 @@ def get_graph_image():
     Returns the Mermaid image of the agent's workflow.
     """
     try:
-        png_bytes = rag_agent.get_graph().draw_mermaid_png()
+        png_bytes = app.state.rag_agent.get_graph().draw_mermaid_png()
         return Response(content=png_bytes, media_type="image/png")
     except Exception as e:
         return {"error": f"Could not generate graph image: {e}"}
 
 
-# Helper function to get last n messages from history
 async def _get_recent_history(config: dict, limit: int = 4) -> list[dict[str, str]]:
     """Fetch last N turns from LangGraph memory so guard() understands follow-ups."""
     try:
-        state = await rag_agent.aget_state(config)
+        state = await app.state.rag_agent.aget_state(config)
         raw_messages = (
             state.values.get("messages", []) if state and state.values else []
         )
@@ -65,7 +226,6 @@ async def _get_recent_history(config: dict, limit: int = 4) -> list[dict[str, st
 
     history = []
     for msg in raw_messages[-limit:]:
-
         if isinstance(msg, dict) and "role" in msg and "content" in msg:
             history.append({"role": msg["role"], "content": str(msg["content"])})
         elif hasattr(msg, "type") and hasattr(msg, "content"):
@@ -76,57 +236,103 @@ async def _get_recent_history(config: dict, limit: int = 4) -> list[dict[str, st
 
 
 @app.post("/query")
-async def query(request: QueryRequest):
+@rate_limit()
+async def query(
+    request: Request,
+    body: QueryRequest,
+    _api_key: str = Depends(verify_api_key),
+):
     """
-    Executes the LangGraph RAG flow via a POST request.
-    No conversation memory yet — every call starts from a blank slate.
+    Runs the LangGraph RAG pipeline synchronously.
+    Returns the final answer, thought process, status, and sources.
     """
-    input_query = request.q
-    thread_id = request.thread_id
+    q = body.q
+    thread_id = body.thread_id
+    request_id = str(uuid.uuid4())
+    set_request_id(request_id)
 
-    initial_state = {
-        "messages": [{"role": "user", "content": input_query}],
-        "current_query": input_query,
-        "documents": [],
-        "plan": ["Start"],
-        "status": "Initializing Graph...",
-    }
+    start = time.perf_counter()
 
-    # configure the checkpointer to use the provided thread_id for memory persistence
-    config = {"configurable": {"thread_id": thread_id}}
+    with logfire.span("🔍 /query", request_id=request_id, thread_id=thread_id):
+        # Gate: run guardrails synchronously so blocked requests never run the graph.
 
-    try:
+        recent_history = await _get_recent_history({"configurable": {"thread_id": thread_id}})
 
-        # Gate 1: Deterministic checks + NeMo input rails (async)
-        recent_history = await _get_recent_history(config)
-        rail_fired, rail_response = await guard(message=input_query, history=recent_history)
+        rail_fired, rail_response = await guard(
+            message=q, history=recent_history
+        )
 
         if rail_fired:
-            logfire.info("Request handled by guardrails", thread_id=thread_id)
+
+            GUARDRAILS_BLOCKS_TOTAL.labels(blocked="true").inc()
+            RAG_REQUESTS_TOTAL.labels(status="blocked").inc()
+            RAG_REQUEST_DURATION.observe(time.perf_counter() - start)
+
+            logfire.info(
+                "Request blocked by guardrails",
+                request_id=request_id,
+                thread_id=thread_id,
+            )
+
             return {
-                "question": input_query,
+                "question": q,
                 "answer": rail_response,
-                "thought_process": ["Intent: Guardrails Handled", "Retrieval: Skipped"],
-                "status": "Handled by guardrails.",
+                "thought_process": ["Intent: Guardrails Fired", "Retrieval: Skipped"],
+                "status": "Blocked by guardrails.",
                 "sources": [],
             }
 
-        # Gate 2: LangGraph Graph RAG pipeline (async)
-        final_output = await rag_agent.ainvoke(initial_state, config=config)
+        GUARDRAILS_BLOCKS_TOTAL.labels(blocked="false").inc()
 
-        return {
-            "question": input_query,
-            "answer": final_output.get("final_answer"),
-            "thought_process": final_output.get("plan"),
-            "status": final_output.get("status"),
-            "sources": final_output.get("documents", []),
-        }
-    except Exception as e:
-        logfire.error(f"❌ Backend Execution Failed: {e}")
-        return {
-            "question": input_query,
-            "answer": "I apologize, but I encountered an internal error while processing your request. Please try again later.",
-            "thought_process": ["Error encountered during execution."],
-            "status": "error",
-            "sources": [],
-        }
+        try:
+            rag_agent = app.state.rag_agent
+
+            initial_state = {
+                "messages": [{"role": "user", "content": q}],
+                "current_query": q,
+                "documents": [],
+                "plan": ["Start"],
+                "status": "Initializing Graph...",
+            }
+
+            config = {"configurable": {"thread_id": thread_id}}
+
+            final_output = rag_agent.invoke(initial_state, config=config)
+
+            RAG_REQUESTS_TOTAL.labels(status="success").inc()
+            RAG_REQUEST_DURATION.observe(time.perf_counter() - start)
+
+            logfire.info(
+                "RAG pipeline completed",
+                request_id=request_id,
+                thread_id=thread_id,
+            )
+
+            return {
+                "question": q,
+                "answer": final_output.get("final_answer"),
+                "thought_process": final_output.get("plan"),
+                "status": final_output.get("status"),
+                "sources": final_output.get("documents", []),
+            }
+        
+        except Exception as e:
+
+            RAG_REQUESTS_TOTAL.labels(status="error").inc()
+            RAG_REQUEST_DURATION.observe(time.perf_counter() - start)
+
+            logfire.error(
+                f"RAG pipeline failed: {e}",
+                request_id=request_id,
+                thread_id=thread_id,
+            )
+
+
+            return JSONResponse(
+                status_code=500,
+                content={
+                    "request_id": request_id,
+                    "status": "error",
+                    "message": "Failed to process request. Please try again later.",
+                },
+            )
