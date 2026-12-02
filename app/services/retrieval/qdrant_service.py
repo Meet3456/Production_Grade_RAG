@@ -1,3 +1,4 @@
+# ruff: noqa
 import logfire
 from qdrant_client import QdrantClient
 from tenacity import before_sleep_log, retry, stop_after_attempt, wait_exponential

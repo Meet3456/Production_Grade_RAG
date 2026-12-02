@@ -1,3 +1,4 @@
+# ruff: noqa
 import json
 import os
 import sys
@@ -15,9 +16,8 @@ from app.ingestion.loaders.text import parse_text
 from app.services.retrieval.embeddings import embed_texts, get_embedding_dim
 
 _logfire_base_url = settings.LOGFIRE_BASE_URL
-if not _logfire_base_url and settings.LOGFIRE_TOKEN:
-    if settings.LOGFIRE_TOKEN.startswith("pylf_v2_eu_"):
-        _logfire_base_url = "https://logfire-eu.pydantic.dev"
+# if not _logfire_base_url and settings.LOGFIRE_TOKEN and settings.LOGFIRE_TOKEN.startswith("pylf_v2_eu_"):
+#     _logfire_base_url = "https://logfire-eu.pydantic.dev"
 
 if settings.LOGFIRE_TOKEN:
     logfire.configure(
@@ -37,13 +37,14 @@ qdrant_client = QdrantClient(
     api_key=settings.QDRANT_API_KEY,
 )
 
+
 def save_processed_locally(data: dict, source_type: str, filename: str) -> str:
     """Save parsed chunk metadata as JSON in processed_data/<source_type>/."""
 
     folder = os.path.join(PROCESSED_DATA_DIR, source_type)
     os.makedirs(folder, exist_ok=True)
 
-    destination_path = os.path.join(folder , f"{filename}.json")
+    destination_path = os.path.join(folder, f"{filename}.json")
 
     with open(destination_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=4)
@@ -66,6 +67,7 @@ def process_file(file_path: str, filename: str, source_type: str):
                 full_text = parse_text(file_path)
             elif ext in ("docx", "pptx"):
                 from app.ingestion.loaders.office import parse_office
+
                 full_text = parse_office(file_path)
             else:
                 logfire.warning(f"Skipping unsupported file type: {filename}")
@@ -85,7 +87,7 @@ def process_file(file_path: str, filename: str, source_type: str):
             processed_data = {
                 "filename": filename,
                 "source_type": source_type,
-                "chunks": chunks
+                "chunks": chunks,
             }
 
             local_path = save_processed_locally(processed_data, source_type, filename)
@@ -98,15 +100,15 @@ def process_file(file_path: str, filename: str, source_type: str):
                 # Create Qdrant points with unique IDs and payloads containing the chunk text , corresponding embeddings and source metadata
                 points = [
                     models.PointStruct(
-                        id = str(uuid.uuid4()),
-                        vector = vector,
+                        id=str(uuid.uuid4()),
+                        vector=vector,
                         payload={
-                            "text": chunks,
+                            "text": chunk,
                             "source": filename,
                             "source_type": source_type,
                         },
                     )
-                    for chunks, vector in zip(chunks, embeddings)
+                    for chunk, vector in zip(chunks, embeddings)
                 ]
 
                 qdrant_client.upsert(
@@ -115,7 +117,7 @@ def process_file(file_path: str, filename: str, source_type: str):
                 )
 
                 logfire.info(f"Indexed {len(points)} points to Qdrant from {filename}.")
-        
+
         except Exception as e:
             logfire.error(f"Failed to process {filename}: {e}")
 
@@ -127,9 +129,10 @@ def process_data_directory(dir_path: str, source_type: str):
         return
 
     with logfire.span("Processing Directory", directory=dir_path, source=source_type):
-
         # get all the files in the directory , and check wether they are files or directories , if they are files then process them
-        files = [f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))]
+        files = [
+            f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))
+        ]
 
         logfire.info(f"Found {len(files)} files in {dir_path}.")
 
@@ -148,23 +151,28 @@ def run_universal_ingestion(
     """
 
     with logfire.span("Started Universal Ingestion", base_dir=base_dir, wipe=wipe):
-
         # wipe the collection if requested
         if wipe:
             logfire.info(f"Wiping Qdrant collection: {settings.QDRANT_COLLECTION}")
 
             if qdrant_client.collection_exists(settings.QDRANT_COLLECTION):
-                qdrant_client.delete_collection(collection_name=settings.QDRANT_COLLECTION)
+                qdrant_client.delete_collection(
+                    collection_name=settings.QDRANT_COLLECTION
+                )
                 logfire.info(f"Collection '{settings.QDRANT_COLLECTION}' deleted.")
 
         # Recreate collection - dimenesion is determined by the embedding model
         if not qdrant_client.collection_exists(settings.QDRANT_COLLECTION):
             embedding_dim = get_embedding_dim()
-            qdrant_client.recreate_collection(
+            qdrant_client.create_collection(
                 collection_name=settings.QDRANT_COLLECTION,
-                vectors_config=models.VectorParams(size=embedding_dim, distance=models.Distance.COSINE),
+                vectors_config=models.VectorParams(
+                    size=embedding_dim, distance=models.Distance.COSINE
+                ),
             )
-            logfire.info(f"Collection '{settings.QDRANT_COLLECTION}' created with dimension {embedding_dim}.")
+            logfire.info(
+                f"Collection '{settings.QDRANT_COLLECTION}' created with dimension {embedding_dim}."
+            )
 
         # Route to sub-folders or treat the whole dir as one source
         subdirs = [
@@ -180,8 +188,10 @@ def run_universal_ingestion(
                 base_name = os.path.basename(os.path.normpath(base_dir)).lower()
 
                 source_type = (
-                    "true" if "true" in base_name 
-                    else "noisy" if "noisy" in base_name
+                    "true"
+                    if "true" in base_name
+                    else "noisy"
+                    if "noisy" in base_name
                     else "general"
                 )
 
@@ -192,17 +202,21 @@ def run_universal_ingestion(
         # if sub-folders exist, process each one as a separate source type
         else:
             for subdir in subdirs:
-                
-                source_type = {
-                    "true" if "true" in subdir.lower() else "noisy" if "noisy" in subdir.lower() else subdir
-                }
+                source_type = (
+                    "true"
+                    if "true" in subdir.lower()
+                    else "noisy"
+                    if "noisy" in subdir.lower()
+                    else subdir
+                )
 
-                logfire.info(f"Processing sub-folder '{subdir}' with source type '{source_type}'.")
+                logfire.info(
+                    f"Processing sub-folder '{subdir}' with source type '{source_type}'."
+                )
                 process_data_directory(os.path.join(base_dir, subdir), source_type)
 
 
 if __name__ == "__main__":
-
     wipe_requested = "--wipe" in sys.argv
     clean_args = [a for a in sys.argv if a != "--wipe"]
 

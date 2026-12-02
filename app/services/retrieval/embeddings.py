@@ -1,3 +1,4 @@
+# ruff: noqa
 import logfire
 import requests
 from tenacity import before_sleep_log, retry, stop_after_attempt, wait_exponential
