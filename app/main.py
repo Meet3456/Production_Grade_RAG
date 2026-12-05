@@ -28,16 +28,8 @@ from app.services.health.connection_checker import (
 
 load_dotenv()
 
-_logfire_base_url = settings.LOGFIRE_BASE_URL
-if not _logfire_base_url and settings.LOGFIRE_TOKEN:
-    if settings.LOGFIRE_TOKEN.startswith("pylf_v2_eu_"):
-        _logfire_base_url = "https://logfire-eu.pydantic.dev"
-
 logfire.configure(
     token=settings.LOGFIRE_TOKEN,
-    advanced=logfire.AdvancedOptions(base_url=_logfire_base_url)
-    if _logfire_base_url
-    else None,
 )
 
 RAG_REQUESTS_TOTAL = Counter(

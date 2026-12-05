@@ -13,13 +13,22 @@ load_dotenv(dotenv_path=env_path)
 
 
 # Initialize Logfire
+LOGFIRE_STATUS = "Unknown"
 try:
     token = os.getenv("LOGFIRE_TOKEN")
+    base_url = os.getenv("LOGFIRE_BASE_URL")
+    # EU Logfire v2 tokens must hit the EU endpoint.
+    if not base_url and token and token.startswith("pylf_v2_eu_"):
+        base_url = "https://logfire-eu.pydantic.dev"
     if not token:
         print("ERROR: LOGFIRE_TOKEN is empty or None!")
-    logfire.configure(token=token)
-    # logfire.instrument_requests() # Disabled due to OpenTelemetry bug on Windows: MeterProvider.get_meter() got multiple values for argument 'version'
-    LOGFIRE_STATUS = "Connected & Tracing"
+        LOGFIRE_STATUS = "Standby (LOGFIRE_TOKEN not set)"
+    else:
+        logfire.configure(
+            token=token,
+            advanced=logfire.AdvancedOptions(base_url=base_url) if base_url else None,
+        )
+        LOGFIRE_STATUS = "Connected & Tracing"
 except Exception as e:
     print(f"Logfire Init Error in UI: {e}")
     LOGFIRE_STATUS = f"Standby (Error: {e})"
@@ -89,38 +98,99 @@ if prompt := st.chat_input("Ask about your documentation..."):
                 try:
                     # DISTRIBUTED TRACE: Calling Backend
                     with logfire.span("📡 Calling RAG Backend"):
-                        # Get backend URL from env, or default to local if not set
                         base_url = os.getenv("BACKEND_URL", "http://localhost:8000")
                         url = f"{base_url}/query"
                         payload = {
                             "q": prompt,
                             "thread_id": st.session_state.session_id,
                         }
-                        response = requests.post(url, json=payload, timeout=60)
+                        headers = {
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {os.getenv('RAG_API_KEY', '')}",
+                        }
+                        # First guardrails invocation can be slow as NeMo downloads
+                        # configs/models; allow up to 3 minutes.
+                        response = requests.post(
+                            url, json=payload, headers=headers, timeout=180
+                        )
                         data = response.json()
+
+                    # Guardrails can block synchronously.
+                    if data.get("status") == "Blocked by guardrails.":
+                        status.update(
+                            label="🛡️ Blocked by guardrails",
+                            state="complete",
+                            expanded=False,
+                        )
+                        full_answer = data.get("answer", "Blocked by guardrails.")
+                    # Modern synchronous response: answer + thought_process + sources.
+                    elif "answer" in data:
+                        status.update(
+                            label="✅ Answer Synthesized",
+                            state="complete",
+                            expanded=False,
+                        )
+                        full_answer = data.get("answer", "No response.")
+                        
+                    # Legacy async polling path (kept for compatibility).
+                    elif "job_id" in data:
+                        job_id = data["job_id"]
+                        poll_url = f"{base_url}/query/status/{job_id}"
+                        result_data = None
+                        max_attempts = 60
+                        for attempt in range(max_attempts):
+                            with logfire.span(
+                                "🔄 Polling RAG job", job_id=job_id, attempt=attempt
+                            ):
+                                poll_resp = requests.get(
+                                    poll_url, headers=headers, timeout=30
+                                )
+                                poll_resp.raise_for_status()
+                                poll_data = poll_resp.json()
+                            job_status = poll_data.get("status", "UNKNOWN")
+                            status.write(
+                                f"⏳ Job status: {job_status} (attempt {attempt + 1}/{max_attempts})"
+                            )
+                            if job_status in ("SUCCESS", "FAILURE"):
+                                result_data = poll_data.get("result") or poll_data.get(
+                                    "error"
+                                )
+                                break
+                            time.sleep(2)
+                        if result_data is None:
+                            raise RuntimeError(
+                                "Polling timed out waiting for the RAG job to complete."
+                            )
+                        if isinstance(result_data, dict):
+                            data = result_data
+                            status.update(
+                                label="✅ Answer Synthesized",
+                                state="complete",
+                                expanded=False,
+                            )
+                            full_answer = data.get("answer", "No response.")
+                        else:
+                            raise RuntimeError(f"RAG job failed: {result_data}")
+                    else:
+                        raise RuntimeError(f"Unexpected /query response: {data}")
 
                     # Show Reasoning Steps from Backend
                     steps = data.get("thought_process", [])
                     for step in steps:
                         st.write(f"⚙️ {step}")
 
-                    status.update(
-                        label="✅ Answer Synthesized", state="complete", expanded=False
-                    )
-
                     # --- SHOW SOURCES (NESTED EXPANDABLES) ---
                     sources = data.get("sources", [])
                     if sources:
                         with st.expander("📄 View Retrieved Context (Sources)"):
                             for i, source in enumerate(sources):
-                                # Create a preview title for each chunk
                                 preview = source[:100].replace("\n", " ") + "..."
                                 with st.expander(f"Chunk {i + 1}: {preview}"):
                                     st.info(source)
                 except Exception as e:
                     logfire.error(f"❌ UI-Backend Connection Failed: {e}")
                     status.update(label="❌ Connection Failed", state="error")
-                    st.error("Backend Offline.")
+                    st.error(f"Backend Offline or job failed: {e}")
                     st.stop()
 
             # Final Answer Streaming
