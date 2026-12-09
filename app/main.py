@@ -112,6 +112,10 @@ class _AppLimiter:
         def decorator(func):
             import functools
 
+            # slowapi registers a limit every time limiter.limit(rule)(func) runs,
+            # so build the wrapped function once per (limiter, rule) and reuse it.
+            decorated_cache = {}
+
             @functools.wraps(func)
             def wrapper(*args, **kwargs):
                 limiter = getattr(app.state, "limiter", None)
@@ -123,9 +127,10 @@ class _AppLimiter:
                     if callable(rule_or_callable)
                     else rule_or_callable
                 )
-                # Build the slowapi wrapper at request time so the limiter
-                # instance and storage backend are always current.
-                return limiter.limit(rule)(func)(*args, **kwargs)
+                key = (id(limiter), rule)
+                if key not in decorated_cache:
+                    decorated_cache[key] = limiter.limit(rule)(func)
+                return decorated_cache[key](*args, **kwargs)
 
             return wrapper
 
