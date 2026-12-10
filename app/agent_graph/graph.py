@@ -84,7 +84,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> StateGraph:
 
     # Conditional Edge: Planner -> Router -> (Retriever OR generator)
     workflow.add_conditional_edges(
-        "planner", 
+        "planner",
         # It decides the next node based on the planner's output. If the planner determines that the query is conversational, it routes to the generator; otherwise, it routes to the retriever for technical context retrieval.
         route_planner,
         {"retriever": "retriever", "generator": "generator"},
