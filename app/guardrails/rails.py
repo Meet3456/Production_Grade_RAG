@@ -122,7 +122,9 @@ async def guard(
                 },
             )
 
-            print(f"Guardrails result: {result.response}, activated_rails={getattr(result.log, 'activated_rails', None)}")
+            print(
+                f"Guardrails result: {result.response}, activated_rails={getattr(result.log, 'activated_rails', None)}"
+            )
 
         except Exception as exc:
             logfire.exception("Guardrails execution failed", error=str(exc))

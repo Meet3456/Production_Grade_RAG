@@ -8,10 +8,11 @@ Run from the command line:
 from __future__ import annotations
 
 import sys
-from typing import Callable
+from collections.abc import Callable
 
 import logfire
 import requests
+
 # from app.gateway.client import portkey_client
 from psycopg_pool import ConnectionPool
 from qdrant_client import QdrantClient
@@ -49,9 +50,8 @@ def _check_neon_postgres() -> ConnectionResult:
             check=ConnectionPool.check_connection,
         )
         conn = pool.getconn(timeout=5)
-        with conn.transaction():
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
+        with conn.transaction(), conn.cursor() as cur:
+            cur.execute("SELECT 1")
         return ConnectionResult("postgres", True, "Neon Postgres reachable")
     except Exception as e:
         logfire.warning(f"Postgres health check failed: {e}")

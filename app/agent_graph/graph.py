@@ -26,7 +26,7 @@ def create_checkpointer() -> BaseCheckpointSaver:
             timeout=10,
             num_workers=3,
             check=ConnectionPool.check_connection,
-            max_idle=240
+            max_idle=240,
         )
 
         # Verifying connectivity before connecting to postgres otherwise the first request will fail and the agent will not start
@@ -48,7 +48,7 @@ def create_checkpointer() -> BaseCheckpointSaver:
         checkpointer = PostgresSaver(pool)
         logfire.info("✅ Postgres checkpointer initialized successfully.")
         return checkpointer
-        
+
     except Exception as e:
         logfire.warning(
             f"⚠️ Postgres checkpointer unavailable ({e}); falling back to MemorySaver. "
@@ -65,12 +65,10 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> StateGraph:
     # 1. Initialize the State Graph
     workflow = StateGraph(AgentState)
 
-
     # 2. Define the Nodes
     workflow.add_node("planner", planner_node)
     workflow.add_node("retriever", retrieve_node)
     workflow.add_node("generator", generate_node)
-
 
     # 3. Define the Edges & Routing Logic
     def route_planner(state: AgentState):
@@ -88,14 +86,11 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None) -> StateGraph:
     workflow.add_conditional_edges(
         "planner", 
         # It decides the next node based on the planner's output. If the planner determines that the query is conversational, it routes to the generator; otherwise, it routes to the retriever for technical context retrieval.
-        route_planner, 
-        {
-            "retriever": "retriever", 
-            "generator": "generator"
-        }
+        route_planner,
+        {"retriever": "retriever", "generator": "generator"},
     )
 
-    # from retriever it goes to generator node for generating the final response based on the retrieved documents 
+    # from retriever it goes to generator node for generating the final response based on the retrieved documents
     workflow.add_edge("retriever", "generator")
 
     # End of the workflow

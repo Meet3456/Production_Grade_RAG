@@ -25,9 +25,9 @@ def parse_html(file_path: str):
             lines = (line.strip() for line in text.splitlines())
             chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
             text_clean = "\n".join(chunk for chunk in chunks if chunk)
-            
+
             return text_clean
-        
+
         except Exception as e:
             logfire.error(f"❌ HTML Parse Failed: {e}")
-            raise e
+            raise

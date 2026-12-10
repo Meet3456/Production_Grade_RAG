@@ -28,7 +28,6 @@ load_dotenv()
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"), service_name="evals")
 
 
-
 def _print_progress(i: int, total: int, label: str, item: str):
     pct = int((i / total) * 100)
     print(f"[{pct:3d}%] {label}: {item[:80]}")
@@ -41,11 +40,9 @@ def main() -> dict:
     print("🚀 Running live RAG pipeline...")
     enriched = run_pipeline(
         golden,
-        progress_callback=lambda i,
-        total,
-        question,
-        stage,
-        response="": _print_progress(i, total, stage, question),
+        progress_callback=lambda i, total, question, stage, response="": (
+            _print_progress(i, total, stage, question)
+        ),
     )
 
     print("🛡️ Running guardrails tests...")

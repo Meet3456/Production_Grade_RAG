@@ -19,7 +19,7 @@ def parse_office(file_path: str):
                 logfire.info(f"✅ Successfully parsed {len(full_text)} characters")
 
             return full_text
-        
+
         except Exception as e:
             logfire.error(f"❌ Office Parse Failed: {e}")
-            raise e
+            raise

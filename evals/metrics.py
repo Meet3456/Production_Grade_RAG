@@ -25,13 +25,14 @@ from ragas.metrics.collections import (
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 JUDGE_MODEL = "gpt-5-mini"
 COOLDOWN_STANDARD = 62
-COOLDOWN_MINI = 40  # between individual samples — conservative rate-limit buffer
+COOLDOWN_MINI = 2  # between individual samples — conservative rate-limit buffer
 GENERAL_BATCH_SIZE = (
     1  # one sample at a time: abatch_score fires calls concurrently per sample,
 )
 # so batch>1 stacks multiple samples' async calls inside the same second
 CONTEXT_TRUNCATE = 300  # chars per context chunk — reduces single request token count
 CONTEXT_LIMIT = 3  # number of context chunks passed to RAGAS per sample
+
 
 def _build_judge():
     api_key = os.getenv("JUDGE_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
@@ -43,6 +44,7 @@ def _build_judge():
     )
     return llm, embeddings
 
+
 async def _cooldown(seconds: int, label: str, status_cb=None):
     msg = f"⏳ {seconds}s cooldown after {label} (rate-limit buffer)..."
     if status_cb:
@@ -51,6 +53,7 @@ async def _cooldown(seconds: int, label: str, status_cb=None):
         await asyncio.sleep(10)
     if status_cb:
         status_cb("✅ Ready — starting next experiment.")
+
 
 def _prep_samples(golden_dataset: dict) -> list:
     """
@@ -76,6 +79,7 @@ def _score_df(metric_key: str, samples: list, scores) -> pd.DataFrame:
             for s, r in zip(samples, scores)
         ]
     )
+
 
 async def _batched_score(
     metric, inputs: list, samples: list, status_cb=None, label: str = ""

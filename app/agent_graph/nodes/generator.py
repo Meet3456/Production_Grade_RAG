@@ -4,9 +4,7 @@ from langchain_openai import ChatOpenAI
 from app.agent_graph.state import AgentState
 from app.config import settings
 
-llm = ChatOpenAI(
-    api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.1
-)
+llm = ChatOpenAI(api_key=settings.OPENAI_API_KEY, model="gpt-4o-mini", temperature=0.1)
 
 
 def generate_node(state: AgentState):
@@ -24,9 +22,8 @@ def generate_node(state: AgentState):
     user_msg = state["messages"][-1]["content"] if state["messages"] else ""
 
     if query == "CONVERSATIONAL":
-        
         logfire.info("Generating conversational response using memory.")
-        
+
         prompt = f"""
             You are a friendly and helpful Enterprise AI Assistant.
             Answer the user's latest message using the CONVERSATION HISTORY below.
@@ -43,11 +40,10 @@ def generate_node(state: AgentState):
         full_context = ""
 
         for doc in state["documents"]:
-            
             # Ensure we don't exceed the maximum context size for the LLM , if the retrieved docs exceed 25,000 characters, we truncate the context to fit within the limit.
             if len(full_context) + len(doc) < max_context_chars:
                 full_context += doc + "\n\n"
-            
+
             else:
                 logfire.warning("Context truncated to fit OpenAI TPM limits.")
                 break
@@ -82,4 +78,4 @@ def generate_node(state: AgentState):
 
         except Exception as e:
             logfire.error(f"LLM Generation failed: {e}")
-            raise e
+            raise

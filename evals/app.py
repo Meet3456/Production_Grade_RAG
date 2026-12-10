@@ -366,7 +366,7 @@ with tab3:
             "with 40s cooldowns between samples as a conservative rate-limit buffer. "
             "Total runtime: ~50 min."
         )
-        
+
         st.info(
             "Token key used: `JUDGE_OPENAI_API_KEY` (separate from production key). "
             "Each sample is processed individually to stay within OpenAI rate limits.",

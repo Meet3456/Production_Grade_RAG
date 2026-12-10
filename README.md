@@ -38,3 +38,4 @@ curl -s -w "\nwith key: HTTP %{http_code}\n" --max-time 180 -X POST $URL/query \
   -d '{"q":"What is a Kubernetes pod?","thread_id":"aws-test"}' | cut -c1-600
 unset KEY
 
+test_checkpointer.py test_connection_checker.py test_evals.py test_health.py test_metrics.py test_rate_limit.py test_retry.py

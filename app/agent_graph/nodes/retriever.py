@@ -4,6 +4,7 @@ from app.agent_graph.state import AgentState
 from app.services.retrieval.qdrant_service import search_enterprise_knowledge
 from app.services.retrieval.reranking_service import rerank_documents
 
+
 def retrieve_node(state: AgentState):
     """
     Performs vector search for technical queries.

@@ -6,7 +6,13 @@ from langchain_openai import ChatOpenAI
 from app.agent_graph.state import AgentState
 from app.config import settings
 
-llm = ChatOpenAI(api_key=settings.OPENAI_API_KEY, model_name="gpt-4o-mini", temperature=0.0, max_retries=3)
+llm = ChatOpenAI(
+    api_key=settings.OPENAI_API_KEY,
+    model_name="gpt-4o-mini",
+    temperature=0.0,
+    max_retries=3,
+)
+
 
 def planner_node(state: AgentState):
     """

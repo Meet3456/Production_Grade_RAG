@@ -1,6 +1,5 @@
 import time
 import uuid
-from typing import Optional
 
 import logfire
 from dotenv import load_dotenv
@@ -51,6 +50,7 @@ GUARDRAILS_BLOCKS_TOTAL = Counter(
 
 _security = HTTPBearer(auto_error=False)
 
+
 def _init_rate_limiter():
     """Initialize rate limiting. Use Redis in production; fall back to in-memory storage locally."""
     try:
@@ -58,13 +58,16 @@ def _init_rate_limiter():
 
         # `storage.check()` returns False silently on some failures; ping the underlying Redis client so we only use Redis when it is really reachable.
         if not storage.check() or not storage.storage.ping():
-            raise ConnectionError("Redis ping failed; falling back to in-memory rate limiting.")
+            raise ConnectionError(
+                "Redis ping failed; falling back to in-memory rate limiting."
+            )
 
-        app.state.limiter = Limiter(key_func=get_remote_address, storage_uri=settings.redis_url)
+        app.state.limiter = Limiter(
+            key_func=get_remote_address, storage_uri=settings.redis_url
+        )
         app.state.rate_limiter_storage = storage
 
         logfire.info("✅ Rate limiting initialized with Redis storage.")
-
 
     except Exception as e:
         app.state.limiter = Limiter(key_func=get_remote_address)
@@ -73,6 +76,7 @@ def _init_rate_limiter():
 
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     return True
+
 
 def verify_api_key(credentials: HTTPAuthorizationCredentials = Depends(_security)):
     """
@@ -91,6 +95,7 @@ def verify_api_key(credentials: HTTPAuthorizationCredentials = Depends(_security
             headers={"WWW-Authenticate": "Bearer"},
         )
     return credentials.credentials
+
 
 def _get_limiter_rule(times: int, seconds: int) -> str:
     """Convert times/seconds into a slowapi limit string, e.g. '20/minute'."""
@@ -136,9 +141,11 @@ class _AppLimiter:
 
         return decorator
 
+
 app_limiter = _AppLimiter()
 
-def rate_limit(times: int = None, seconds: int = None):
+
+def rate_limit(times: int | None = None, seconds: int | None = None):
     """
     Decorator factory that applies slowapi rate limiting using the limiter
     initialized at startup. Falls back to a no-op if the limiter is missing.
@@ -174,9 +181,9 @@ def startup_event():
 
     # Verify all external dependencies are reachable.
     connection_results = check_all_connections()
-    
+
     all_healthy = log_connection_summary(connection_results)
-    
+
     if settings.STRICT_STARTUP and not all_healthy:
         failed = [name for name, r in connection_results.items() if not r.healthy]
         raise RuntimeError(
@@ -190,8 +197,8 @@ def startup_event():
 
 
 class QueryRequest(BaseModel):
-    q: str 
-    thread_id: Optional[str] = "default_user"
+    q: str
+    thread_id: str | None = "default_user"
 
 
 @app.get("/")
@@ -253,14 +260,13 @@ async def query(
     with logfire.span("🔍 /query", request_id=request_id, thread_id=thread_id):
         # Gate: run guardrails synchronously so blocked requests never run the graph.
 
-        recent_history = await _get_recent_history({"configurable": {"thread_id": thread_id}})
-
-        rail_fired, rail_response = await guard(
-            message=q, history=recent_history
+        recent_history = await _get_recent_history(
+            {"configurable": {"thread_id": thread_id}}
         )
 
-        if rail_fired:
+        rail_fired, rail_response = await guard(message=q, history=recent_history)
 
+        if rail_fired:
             GUARDRAILS_BLOCKS_TOTAL.labels(blocked="true").inc()
             RAG_REQUESTS_TOTAL.labels(status="blocked").inc()
             RAG_REQUEST_DURATION.observe(time.perf_counter() - start)
@@ -312,9 +318,8 @@ async def query(
                 "status": final_output.get("status"),
                 "sources": final_output.get("documents", []),
             }
-        
-        except Exception as e:
 
+        except Exception as e:
             RAG_REQUESTS_TOTAL.labels(status="error").inc()
             RAG_REQUEST_DURATION.observe(time.perf_counter() - start)
 
@@ -323,7 +328,6 @@ async def query(
                 request_id=request_id,
                 thread_id=thread_id,
             )
-
 
             return JSONResponse(
                 status_code=500,
